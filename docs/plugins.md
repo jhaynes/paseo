@@ -872,6 +872,9 @@ built-in projection stay unchanged. The app transforms each source item while bu
 model, for both fetched history and live events, before native Markdown splitting and Overview
 tool grouping. Assistant callbacks receive the accumulated source text, never display fragments.
 Live assistant messages use `phase: "streaming"`; committing to history makes them `"complete"`.
+Transform input also carries the stream's `agentId` and the source item's `timestamp`, the same
+clock the renderer's `timestamp` prop uses, so transformers can key state per agent and tell
+identical updates apart by time.
 Paseo memoizes by source-item reference and phase and derives replacement IDs from source identity, so
 streaming updates preserve mounted component identity.
 

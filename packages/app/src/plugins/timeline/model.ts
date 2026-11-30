@@ -15,6 +15,10 @@ export interface TimelineItemTransformInput {
   item: AgentTimelineItem;
   phase: "streaming" | "complete";
   sourceId: string;
+  /** The agent whose stream is being projected. */
+  agentId: string;
+  /** The source item's time; the same clock the renderer's timestamp prop uses. */
+  timestamp: Date;
 }
 
 export type TimelineItemTransform = (
@@ -81,8 +85,15 @@ export function transformTimelineItem(
         const transform = transformer.transform as (input: {
           item: AgentTimelineItem;
           phase: "streaming" | "complete";
+          agentId: string;
+          timestamp: Date;
         }) => PluginTimelineTransformResult | undefined;
-        const output = transform({ item: input.item, phase: input.phase });
+        const output = transform({
+          item: input.item,
+          phase: input.phase,
+          agentId: input.agentId,
+          timestamp: input.timestamp,
+        });
         if (output === undefined) continue;
         const parsed = parseTransformResult(output);
         return parsed.items.map((transformedItem, index) => ({

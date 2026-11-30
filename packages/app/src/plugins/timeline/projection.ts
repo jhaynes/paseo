@@ -5,6 +5,8 @@ import type { TimelineItemTransform } from "./model";
 
 type AssistantPhase = "streaming" | "complete";
 
+// Cached per transform and source row: a row belongs to one agent's stream, so its agent id
+// never changes under a cached projection.
 const projectionCache = new WeakMap<
   TimelineItemTransform,
   WeakMap<StreamItem, Partial<Record<AssistantPhase, StreamItem[]>>>
@@ -74,6 +76,7 @@ function transformSourceItem(
   item: StreamItem,
   transformTimelineItem: TimelineItemTransform,
   assistantPhase: AssistantPhase,
+  agentId: string,
 ): StreamItem[] {
   const source = sourceTimelineItem(item);
   if (!source) return [item];
@@ -89,6 +92,8 @@ function transformSourceItem(
     item: cloneAndFreeze(source),
     phase,
     sourceId: item.id,
+    agentId,
+    timestamp: item.timestamp,
   });
   if (transformed === undefined) return [item];
   return transformed.map((pluginItem) => {
@@ -113,6 +118,7 @@ function transformSourceItem(
 export function projectPluginTimelineItems(
   items: StreamItem[],
   transformTimelineItem: TimelineItemTransform | undefined,
+  agentId: string,
   assistantPhase: AssistantPhase = "complete",
 ): StreamItem[] {
   if (!transformTimelineItem) return items;
@@ -128,7 +134,7 @@ export function projectPluginTimelineItems(
       changed = changed || cached.length !== 1 || cached[0] !== item;
       return cached;
     }
-    const output = transformSourceItem(item, transformTimelineItem, assistantPhase);
+    const output = transformSourceItem(item, transformTimelineItem, assistantPhase, agentId);
     bySource.set(item, { ...bySource.get(item), [assistantPhase]: output });
     changed = changed || output.length !== 1 || output[0] !== item;
     return output;

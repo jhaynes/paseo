@@ -609,7 +609,7 @@ Call `contributeClient(client)` from `index.client.tsx`, or move its body into t
 
 ## Transform and render timeline items
 
-Timeline transformers and renderers are client contributions. A transformer selects one built-in `AgentTimelineItem.type`, inspects the item, and returns zero or more versioned plugin items. `undefined` keeps the source item, `items` replaces it, `[]` removes it. A renderer draws one `kind` and `version` after validating `data` with its Zod schema.
+Timeline transformers and renderers are client contributions. A transformer selects one built-in `AgentTimelineItem.type`, inspects the item, and returns zero or more versioned plugin items. `undefined` keeps the source item, `items` replaces it, `[]` removes it. A renderer draws one `kind` and `version` after validating `data` with its Zod schema. The transform receives `{ item, phase, agentId, timestamp }`: the agent whose stream is being projected and the source item's time on the renderer's clock, so per-agent state and identical updates can be told apart.
 
 ```ts
 client.addTimelineTransformer({

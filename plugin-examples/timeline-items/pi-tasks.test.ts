@@ -12,10 +12,13 @@ function completedTodo(output: unknown) {
   };
 }
 
+const source = { agentId: "agent-1", timestamp: new Date("2026-01-01T00:00:00.000Z") };
+
 describe("Pi task timeline example", () => {
   it("maps @juicesharp/rpiv-todo and drops deleted tasks", () => {
     const result = transformPiTodoToolCall({
       phase: "complete",
+      ...source,
       item: completedTodo({
         content: [{ type: "text", text: "Created #2" }],
         details: {
@@ -50,6 +53,7 @@ describe("Pi task timeline example", () => {
   it("maps Pi's example todo extension", () => {
     const result = transformPiTodoToolCall({
       phase: "complete",
+      ...source,
       item: completedTodo({
         details: {
           todos: [
@@ -72,12 +76,14 @@ describe("Pi task timeline example", () => {
     expect(
       transformPiTodoToolCall({
         phase: "complete",
+        ...source,
         item: { ...completedTodo({ details: { todos: [] } }), name: "write" },
       }),
     ).toBeUndefined();
     expect(
       transformPiTodoToolCall({
         phase: "complete",
+        ...source,
         item: completedTodo({ details: { phases: [] } }),
       }),
     ).toBeUndefined();
@@ -86,6 +92,7 @@ describe("Pi task timeline example", () => {
   it("maps a running todo tool call", () => {
     const result = transformPiTodoToolCall({
       phase: "streaming",
+      ...source,
       item: {
         ...completedTodo({ details: { todos: [{ text: "live task", done: false }] } }),
         status: "running",

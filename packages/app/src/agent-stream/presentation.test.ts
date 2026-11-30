@@ -103,6 +103,7 @@ function pluginData(items: StreamItem[]): unknown[] {
 }
 
 const presentationOptions = {
+  agentId: "agent-1",
   display: "collapseToolCalls" as const,
   expandedTurnHostIds: new Set<string>(),
   isTurnActive: true,
