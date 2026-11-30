@@ -59,12 +59,19 @@ const toolCall = {
   error: null,
 };
 
+const sourceTimestamp = new Date("2026-01-01T00:00:00.000Z");
+const sourceInput = {
+  agentId: "agent-1",
+  timestamp: sourceTimestamp,
+};
+
 describe("plugin timeline transforms", () => {
   it("adds installation and source identity to plain transformed items", () => {
     const transformed = transformTimelineItem({
       item: toolCall,
       phase: "complete",
       sourceId: "agent_tool_call-1",
+      ...sourceInput,
       plugins: [
         plugin({
           id: "reports",
@@ -100,6 +107,7 @@ describe("plugin timeline transforms", () => {
         item: toolCall,
         phase: "complete",
         sourceId: "agent_tool_call-1",
+        ...sourceInput,
         plugins: [plugin({ id: "reports", transform: () => undefined })],
       }),
     ).toBeUndefined();
@@ -111,6 +119,7 @@ describe("plugin timeline transforms", () => {
       item: toolCall,
       phase: "complete",
       sourceId: "agent_tool_call-1",
+      ...sourceInput,
       plugins: [
         plugin({ id: "first", transform: () => ({ items: [] }) }),
         plugin({ id: "second", transform: second }),
@@ -127,6 +136,7 @@ describe("plugin timeline transforms", () => {
       item: toolCall,
       phase: "complete",
       sourceId: "agent_tool_call-1",
+      ...sourceInput,
       plugins: [
         plugin({
           id: "broken",
@@ -155,6 +165,7 @@ describe("plugin timeline transforms", () => {
       item: toolCall,
       phase: "complete",
       sourceId: "agent_tool_call-1",
+      ...sourceInput,
       plugins: [
         plugin({
           id: "broken",
@@ -183,6 +194,7 @@ describe("plugin timeline transforms", () => {
       item: toolCall,
       phase: "complete",
       sourceId: "agent_tool_call-1",
+      ...sourceInput,
       plugins: [
         plugin({
           id: "reports",
@@ -197,7 +209,7 @@ describe("plugin timeline transforms", () => {
     expect(transformed?.[0]?.data).toEqual({ passed: 4 });
   });
 
-  it("passes phase and preserves explicit output identity", () => {
+  it("passes phase, agent identity and source time to the registered transformer", () => {
     const transform = vi.fn(() => ({
       items: [
         {
@@ -214,12 +226,15 @@ describe("plugin timeline transforms", () => {
       item: { ...toolCall, status: "running" },
       phase: "streaming",
       sourceId: "agent_tool_call-1",
+      ...sourceInput,
       plugins: [plugin({ id: "reports", transform })],
     });
 
     expect(transform).toHaveBeenCalledWith({
       item: { ...toolCall, status: "running" },
       phase: "streaming",
+      agentId: "agent-1",
+      timestamp: sourceTimestamp,
     });
     expect(transformed?.[0]?.id).toBe("summary");
   });

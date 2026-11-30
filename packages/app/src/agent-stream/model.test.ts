@@ -84,8 +84,10 @@ describe("buildAgentStreamRenderModel", () => {
       assistantMessage("visible-a", 4),
     ];
 
-    const projectedTail = projectPluginTimelineItems(tail, ({ sourceId }) =>
-      sourceId === "filtered" ? [] : undefined,
+    const projectedTail = projectPluginTimelineItems(
+      tail,
+      ({ sourceId }) => (sourceId === "filtered" ? [] : undefined),
+      "agent-1",
     );
     const historyStart = findMountedWindowStart({ items: projectedTail, minMountedCount: 2 });
     const model = buildAgentStreamRenderModel({

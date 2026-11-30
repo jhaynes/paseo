@@ -1485,6 +1485,10 @@ provider- or tool-specific recognition. Returning `undefined` keeps the original
 `items` replaces it; an empty array removes it. Item `data` must be JSON-compatible. The `phase`
 input is `"streaming"` for the live assistant message, running tool calls, and loading reasoning;
 it is `"complete"` for committed or fetched messages and finished tools or reasoning.
+Alongside `item` and `phase`, the input carries `agentId`, the agent whose stream is being
+projected, and `timestamp`, the source item's time on the same clock as the renderer's
+`timestamp` prop. Key per-agent state by `agentId`, and tell identical updates apart by
+`timestamp`. **Requires Paseo 0.18.** Older versions pass only `item` and `phase`.
 Assistant and reasoning callbacks receive the full accumulated text on each update, including
 paragraph separators. Paseo invokes transformers before splitting native Markdown or grouping
 tools in Overview. A claimed assistant message remains one source item throughout streaming;

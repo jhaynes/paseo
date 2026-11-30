@@ -48,7 +48,7 @@ describe("plugin timeline projection", () => {
         expect(Object.isFrozen(item.agentMessage?.sender)).toBe(true);
         return undefined;
       };
-      expect(projectPluginTimelineItems([source], inspect)).toEqual([source]);
+      expect(projectPluginTimelineItems([source], inspect, "agent-1")).toEqual([source]);
       expect(Object.isFrozen(agentMessage.sender)).toBe(false);
     },
   );
@@ -78,7 +78,7 @@ describe("plugin timeline projection", () => {
       return undefined;
     };
 
-    expect(() => projectPluginTimelineItems([source], mutateDetail)).toThrow(TypeError);
+    expect(() => projectPluginTimelineItems([source], mutateDetail, "agent-1")).toThrow(TypeError);
     expect(detail.filePath).toBe("/repo/original.ts");
   });
 
@@ -94,7 +94,7 @@ describe("plugin timeline projection", () => {
       },
     ]);
 
-    expect(projectPluginTimelineItems([thought("First")], transform)).toMatchObject([
+    expect(projectPluginTimelineItems([thought("First")], transform, "agent-1")).toMatchObject([
       {
         kind: "plugin",
         id: "inline-thinking/thought-1/0",
@@ -108,8 +108,8 @@ describe("plugin timeline projection", () => {
   it("memoizes projection on the source row reference", () => {
     const source = thought("Stable");
     const transform: TimelineItemTransform = vi.fn(() => undefined);
-    projectPluginTimelineItems([source], transform);
-    projectPluginTimelineItems([source], transform);
+    projectPluginTimelineItems([source], transform, "agent-1");
+    projectPluginTimelineItems([source], transform, "agent-1");
 
     expect(transform).toHaveBeenCalledOnce();
   });
@@ -138,6 +138,7 @@ describe("plugin timeline projection", () => {
         },
       ],
       transform,
+      "agent-1",
     );
 
     expect(transform).toHaveBeenNthCalledWith(
@@ -158,33 +159,59 @@ describe("plugin timeline projection", () => {
 
   it("reprojects when streaming produces a new source row", () => {
     const transform: TimelineItemTransform = vi.fn(() => undefined);
-    projectPluginTimelineItems([thought("First")], transform);
-    projectPluginTimelineItems([thought("First second")], transform);
+    projectPluginTimelineItems([thought("First")], transform, "agent-1");
+    projectPluginTimelineItems([thought("First second")], transform, "agent-1");
 
     expect(transform).toHaveBeenCalledTimes(2);
   });
 
+  it("carries the stream's agent id and the source timestamp to the transformer", () => {
+    const timestamp = new Date("2026-02-03T04:05:06.000Z");
+    const source: StreamItem = {
+      kind: "thought",
+      id: "thought-9",
+      text: "Stamped",
+      status: "ready",
+      timestamp,
+    };
+    const transform: TimelineItemTransform = vi.fn(() => undefined);
+
+    projectPluginTimelineItems([source], transform, "agent-7");
+
+    expect(transform).toHaveBeenCalledWith({
+      item: { type: "reasoning", text: "Stamped" },
+      phase: "complete",
+      sourceId: "thought-9",
+      agentId: "agent-7",
+      timestamp,
+    });
+  });
+
   it("filters and explodes source rows", () => {
     const source = thought("Split", "ready");
-    const exploded = projectPluginTimelineItems([source], ({ sourceId }) => [
-      {
-        type: "plugin",
-        id: `${sourceId}/left`,
-        pluginId: "split",
-        kind: "part",
-        version: 1,
-        data: { side: "left" },
-      },
-      {
-        type: "plugin",
-        id: `${sourceId}/right`,
-        pluginId: "split",
-        kind: "part",
-        version: 1,
-        data: { side: "right" },
-      },
-    ]);
-    const filtered = projectPluginTimelineItems([source], () => []);
+    const exploded = projectPluginTimelineItems(
+      [source],
+      ({ sourceId }) => [
+        {
+          type: "plugin",
+          id: `${sourceId}/left`,
+          pluginId: "split",
+          kind: "part",
+          version: 1,
+          data: { side: "left" },
+        },
+        {
+          type: "plugin",
+          id: `${sourceId}/right`,
+          pluginId: "split",
+          kind: "part",
+          version: 1,
+          data: { side: "right" },
+        },
+      ],
+      "agent-1",
+    );
+    const filtered = projectPluginTimelineItems([source], () => [], "agent-1");
 
     expect(exploded.map((item) => item.id)).toEqual([
       "split/thought-1/left",

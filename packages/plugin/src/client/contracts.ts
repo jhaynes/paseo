@@ -341,6 +341,10 @@ export type PluginTimelineTransformerContribution<
       transform(input: {
         item: Extract<AgentTimelineItem, { type: ItemType }>;
         phase: "streaming" | "complete";
+        /** The agent whose stream is being projected. */
+        agentId: string;
+        /** The source item's time; the same clock the renderer's timestamp prop uses. */
+        timestamp: Date;
       }): PluginTimelineTransformResult | undefined;
     }
   : never;
