@@ -93,7 +93,8 @@ function transformSourceItem(
     phase,
     sourceId: item.id,
     agentId,
-    timestamp: item.timestamp,
+    // A copy, so a plugin that mutates its Date cannot change the stream row's timestamp.
+    timestamp: new Date(item.timestamp.getTime()),
   });
   if (transformed === undefined) return [item];
   return transformed.map((pluginItem) => {

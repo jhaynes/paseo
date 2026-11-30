@@ -82,6 +82,18 @@ describe("plugin timeline projection", () => {
     expect(detail.filePath).toBe("/repo/original.ts");
   });
 
+  it("does not expose the stream row's timestamp object", () => {
+    const source = thought("Stable", "ready");
+    const mutateTimestamp: TimelineItemTransform = ({ timestamp }) => {
+      timestamp.setTime(0);
+      return undefined;
+    };
+
+    projectPluginTimelineItems([source], mutateTimestamp, "agent-1");
+
+    expect(source.timestamp).toEqual(new Date("2026-01-01T00:00:00.000Z"));
+  });
+
   it("projects a streaming reasoning row from its first delta", () => {
     const transform: TimelineItemTransform = vi.fn(({ item, phase, sourceId }) => [
       {
