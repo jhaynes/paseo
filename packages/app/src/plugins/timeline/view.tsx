@@ -57,6 +57,10 @@ function PluginTimelineItemBody({
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
+  // A copy, so a plugin that mutates its Date cannot change the stream row's timestamp.
+  // Memoized on the time value so the prop keeps a stable identity across renders.
+  const timestampMs = item.timestamp.getTime();
+  const timestamp = useMemo(() => new Date(timestampMs), [timestampMs]);
 
   if (!plugin || !renderer || !parsed || !client) {
     return <TimelineItemUnavailable />;
@@ -68,8 +72,7 @@ function PluginTimelineItemBody({
     theme,
     host,
     layout,
-    // A copy, so a plugin that mutates its Date cannot change the stream row's timestamp.
-    timestamp: new Date(item.timestamp.getTime()),
+    timestamp,
     item: {
       type: "plugin",
       kind: item.itemKind,
