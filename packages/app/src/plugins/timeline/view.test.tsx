@@ -106,6 +106,25 @@ const timestampMutatingBundle = `(function(require) {
   } };
 })`;
 
+const seenTimestamps: Date[] = [];
+
+const timestampRecordingBundle = `(function(require) {
+  const React = require("react");
+  return { default: function(plugin) {
+    function RecordingCard(props) {
+      globalThis.__seenTimelineTimestamps.push(props.timestamp);
+      return React.createElement("span", null, props.item.data.label);
+    }
+    plugin.addTimelineRenderer({
+      kind: "test-report",
+      version: 1,
+      schema: { safeParse(value) { return { success: true, data: value }; } },
+      Component: RecordingCard,
+    });
+    return function() {};
+  } };
+})`;
+
 const timelineItem = {
   kind: "plugin" as const,
   id: "item-1",
@@ -193,6 +212,44 @@ describe("PluginTimelineItemView", () => {
     );
     expect(container.textContent).toContain("Four tests passed");
     expect(timestampedTimelineItem.timestamp).toEqual(new Date("2026-01-01T00:00:00.000Z"));
+  });
+
+  it("keeps the renderer's timestamp identity stable while the row's time is unchanged", async () => {
+    vi.stubGlobal("__seenTimelineTimestamps", seenTimestamps);
+    seenTimestamps.length = 0;
+    pluginRegistry.installCatalog(
+      "host-1",
+      [
+        {
+          id: "reports",
+          requirements: { paseo: `>=${appPackage.version}` },
+          clientBundle: timestampRecordingBundle,
+        },
+      ],
+      {
+        client: daemonClient,
+        audio,
+      },
+    );
+    const container = document.createElement("div");
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const render = (item: typeof timelineItem) =>
+      act(async () =>
+        root.render(<PluginTimelineItemView serverId="host-1" agentId="agent-1" item={item} />),
+      );
+
+    await render({ ...timelineItem, timestamp: new Date("2026-01-01T00:00:00.000Z") });
+    await render({ ...timelineItem, timestamp: new Date("2026-01-01T00:00:00.000Z") });
+    await render({ ...timelineItem, timestamp: new Date("2026-01-02T00:00:00.000Z") });
+
+    expect(seenTimestamps.length).toBeGreaterThanOrEqual(3);
+    const [first, second] = seenTimestamps;
+    const last = seenTimestamps[seenTimestamps.length - 1];
+    expect(second).toBe(first);
+    expect(last).not.toBe(first);
+    expect(last).toEqual(new Date("2026-01-02T00:00:00.000Z"));
   });
 
   it("contains renderer crashes to one timeline item", async () => {
