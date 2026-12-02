@@ -68,7 +68,8 @@ function PluginTimelineItemBody({
     theme,
     host,
     layout,
-    timestamp: item.timestamp,
+    // A copy, so a plugin that mutates its Date cannot change the stream row's timestamp.
+    timestamp: new Date(item.timestamp.getTime()),
     item: {
       type: "plugin",
       kind: item.itemKind,
