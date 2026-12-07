@@ -898,12 +898,18 @@ function createPaseoWorktreeForMcpTest(options: {
   };
 }
 
-// Typed in-memory workspace port for catalogue tests without workspace setup.
-async function createAgentMcpServer(
+interface AgentFinishService {
+  messages: AgentMessageDelivery;
+  subscriptions: FinishSubscriptions;
+  records: Map<string, FinishSubscription>;
+}
+
+/** One daemon-wide delivery and finish-subscription service, as the daemon wires them. */
+function createAgentFinishService(
   options: Parameters<typeof createAgentMcpServerWithDependencies>[0],
   subscriptionStore?: FinishSubscriptionStore,
   schedule?: (delayMs: number, callback: () => void) => () => void,
-) {
+): AgentFinishService {
   const messages = createTestAgentMessages({ ...options, schedule });
   const records = new Map<string, FinishSubscription>();
   const subscriptions = createFinishSubscriptions({
@@ -932,6 +938,19 @@ async function createAgentMcpServer(
     }),
   });
   subscriptionServices.push(subscriptions);
+  return { messages, subscriptions, records };
+}
+
+// Typed in-memory workspace port for catalogue tests without workspace setup.
+async function createAgentMcpServer(
+  options: Parameters<typeof createAgentMcpServerWithDependencies>[0],
+  subscriptionStore?: FinishSubscriptionStore,
+  schedule?: (delayMs: number, callback: () => void) => () => void,
+  /** Servers scoped to different agents on one daemon share its delivery and subscriptions. */
+  shared?: AgentFinishService,
+) {
+  const { messages, subscriptions, records } =
+    shared ?? createAgentFinishService(options, subscriptionStore, schedule);
   const server = await createAgentMcpServerWithDependencies({
     agentMessages: () => messages,
     finishSubscriptions: () => subscriptions,
@@ -4079,6 +4098,128 @@ describe("send_agent_prompt MCP tool", () => {
       }
     },
   );
+
+  it("mutual notifyOnFinish interests fire once and settle quietly", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-mutual-finish-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const agentClient = new HeldTurnAgentClient("codex", false);
+    const manager = new AgentManager({
+      clients: { codex: agentClient },
+      registry: storage,
+      logger,
+    });
+    let mcpClientA: Client | undefined;
+    let mcpClientB: Client | undefined;
+    try {
+      const agentA = await manager.createAgent(
+        { provider: "codex", cwd: existingCwd, title: "First steward" },
+        undefined,
+        { workspaceId: "wks_parent" },
+      );
+      const agentB = await manager.createAgent(
+        { provider: "codex", cwd: existingCwd, title: "Second steward" },
+        undefined,
+        { workspaceId: "wks_parent" },
+      );
+      const serverOptions = {
+        agentManager: manager,
+        agentStorage: storage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        logger,
+      };
+      // Both agent-scoped servers share one daemon-wide delivery and finish-subscription
+      // service, as the daemon wires them.
+      const service = createAgentFinishService(serverOptions);
+      const serverA = await createAgentMcpServer(
+        { ...serverOptions, callerAgentId: agentA.id },
+        undefined,
+        undefined,
+        service,
+      );
+      const serverB = await createAgentMcpServer(
+        { ...serverOptions, callerAgentId: agentB.id },
+        undefined,
+        undefined,
+        service,
+      );
+      mcpClientA = await connectInMemoryMcpClient(serverA);
+      mcpClientB = await connectInMemoryMcpClient(serverB);
+
+      const startedTurns: string[] = [];
+      manager.subscribe(
+        (event) => {
+          if (event.type === "agent_stream" && event.event.type === "turn_started")
+            startedTurns.push(event.agentId);
+        },
+        { replayState: false },
+      );
+
+      const send = async (mcpClient: Client, input: Record<string, unknown>) => {
+        await mcpClient.callTool({ name: "send_agent_prompt", arguments: input });
+        await service.messages.waitForDispatch(
+          input.agentId as string,
+          new AbortController().signal,
+        );
+      };
+      const turnsOf = (agentId: string) => startedTurns.filter((id) => id === agentId).length;
+
+      // The issue's repro: each agent sends the other a prompt with notifyOnFinish, so both
+      // hold a finish interest in the other, then both go idle.
+      await send(mcpClientA, {
+        agentId: agentB.id,
+        prompt: "Respond with exactly: first steward reply",
+        notifyOnFinish: true,
+      });
+      await send(mcpClientB, {
+        agentId: agentA.id,
+        prompt: "Respond with exactly: second steward reply",
+        notifyOnFinish: true,
+      });
+
+      // One turn prompt can batch a message with the notification that follows it, so parse
+      // every envelope in each prompt rather than the first alone.
+      const notificationsOf = (session: HeldTurnAgentSession) =>
+        session.prompts
+          .flatMap((prompt) => parseAgentMessages(prompt) ?? [])
+          .filter((message) => message.source?.kind === "agent-notification");
+
+      // Each side hears the other's finish once, and both interests drain.
+      await vi.waitFor(() => {
+        expect(notificationsOf(agentClient.sessions[0]!)).toHaveLength(1);
+        expect(notificationsOf(agentClient.sessions[1]!)).toHaveLength(1);
+        expect(service.records.size).toBe(0);
+      });
+      const heardByA = notificationsOf(agentClient.sessions[0]!)[0]!;
+      const heardByB = notificationsOf(agentClient.sessions[1]!)[0]!;
+      expect(heardByA.source).toMatchObject({ agentId: agentB.id, event: "finished" });
+      expect(heardByA.text).toContain("finished");
+      expect(heardByB.source).toMatchObject({ agentId: agentA.id, event: "finished" });
+      expect(heardByB.text).toContain("finished");
+
+      // The acknowledgment turns end; neither side may wake the other again.
+      const turnsAfterExchange = [...startedTurns];
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      expect(notificationsOf(agentClient.sessions[0]!)).toHaveLength(1);
+      expect(notificationsOf(agentClient.sessions[1]!)).toHaveLength(1);
+      expect(startedTurns).toEqual(turnsAfterExchange);
+
+      // A later turn of an already-notified agent does not re-notify its earlier holder.
+      const bTurnsBeforePoke = turnsOf(agentB.id);
+      await send(mcpClientA, {
+        agentId: agentB.id,
+        prompt: "Respond with exactly: later turn reply",
+        notifyOnFinish: false,
+      });
+      await vi.waitFor(() => expect(turnsOf(agentB.id)).toBe(bTurnsBeforePoke + 1));
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      expect(notificationsOf(agentClient.sessions[0]!)).toHaveLength(1);
+      expect(notificationsOf(agentClient.sessions[1]!)).toHaveLength(1);
+    } finally {
+      await mcpClientA?.close();
+      await mcpClientB?.close();
+      await removeAgentStateDir(manager, storage, workdir);
+    }
+  }, 15000);
 
   it.each([
     [false, true],

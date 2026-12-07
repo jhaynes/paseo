@@ -206,6 +206,23 @@ test("shutdown before dispatch acknowledgment leaves intent for recovery", async
   await until(() => restarted.delivery.prompts.length === 1);
 });
 
+test("a child turn ending again after the acknowledged finish is never observed or reported", async () => {
+  const state = await scenario();
+  await state.service.register(intent);
+  await until(() => state.observation.waits.length === 1);
+  state.observation.waits[0]!.result.resolve(outcome("idle"));
+  await until(() => state.delivery.prompts.length === 1);
+  state.delivery.acknowledgments[0]!.resolve("steered");
+  await expect.poll(async () => (await state.store.list()).length).toBe(0);
+  // The child runs another turn. A watch that survived its acknowledged report would observe
+  // that turn end (retrying within milliseconds) and notify the caller again; the drained
+  // interest must not.
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(state.observation.waits).toHaveLength(1);
+  expect(state.observation.openedSignals).toHaveLength(1);
+  expect(state.delivery.prompts).toHaveLength(1);
+});
+
 test("remote recovery before three failed observations still reports child completion", async () => {
   const first = await scenario();
   await first.service.register({ ...intent, serverId: "remote" });
