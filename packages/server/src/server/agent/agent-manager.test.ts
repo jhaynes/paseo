@@ -16200,6 +16200,148 @@ test("plugin instructions are recomputed for each launch without changing saved 
   expect((await storage.get(snapshot.id))?.config?.systemPrompt).toBe("Saved");
 });
 
+test("a stale plugin session reload waits for provider background work", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stale-plugin-reload-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const canStopRuntime = { allowed: false };
+  const closedSessions: TestAgentSession[] = [];
+  class BackgroundWorkSession extends TestAgentSession {
+    override async canStopRuntime(): Promise<boolean> {
+      return canStopRuntime.allowed;
+    }
+
+    override async close(): Promise<void> {
+      closedSessions.push(this);
+    }
+  }
+  class BackgroundWorkClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      this.createdConfigs.push(config);
+      return new BackgroundWorkSession(config);
+    }
+
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      this.resumeOverrides.push(config);
+      return new BackgroundWorkSession({
+        provider: this.provider,
+        cwd: config?.cwd ?? process.cwd(),
+      });
+    }
+  }
+  const client = new BackgroundWorkClient();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const originalSession = manager.getAgent(agent.id)?.session;
+
+    // A plugin with a session-open hook reloaded while the provider holds live
+    // background work. The prompt must run on the existing runtime.
+    manager.invalidatePluginSessions();
+    await dispatchStarted(
+      await startAgentRun(manager, agent.id, "status while work runs", logger, {
+        runOptions: { clientMessageId: "vetoed-prompt" },
+      }),
+    );
+    expect((await manager.waitForAgentEvent(agent.id)).status).toBe("idle");
+    expect(client.resumeOverrides).toHaveLength(0);
+    expect(manager.getAgent(agent.id)?.session).toBe(originalSession);
+    expect(closedSessions).toHaveLength(0);
+    expect(
+      manager
+        .getTimeline(agent.id)
+        .filter((item) => item.type === "user_message")
+        .map((item) => (item as { text: string }).text),
+    ).toContain("status while work runs");
+
+    // The stale mark sticks: the first prompt after the background work ends reloads.
+    canStopRuntime.allowed = true;
+    await dispatchStarted(
+      await startAgentRun(manager, agent.id, "work finished", logger, {
+        runOptions: { clientMessageId: "reloaded-prompt" },
+      }),
+    );
+    expect((await manager.waitForAgentEvent(agent.id)).status).toBe("idle");
+    expect(client.resumeOverrides).toHaveLength(1);
+    expect(manager.getAgent(agent.id)?.session).not.toBe(originalSession);
+    expect(closedSessions).toEqual([originalSession]);
+  } finally {
+    manager.prepareForShutdown();
+    await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
+    await manager.flushForShutdown();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a stale plugin session reload is deferred when the runtime safety probe fails", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stale-plugin-probe-failure-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  class ThrowingProbeSession extends TestAgentSession {
+    override async canStopRuntime(): Promise<boolean> {
+      throw new Error("probe wedged");
+    }
+  }
+  class ThrowingProbeClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      this.createdConfigs.push(config);
+      return new ThrowingProbeSession(config);
+    }
+  }
+  const client = new ThrowingProbeClient();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const originalSession = manager.getAgent(agent.id)?.session;
+
+    manager.invalidatePluginSessions();
+    await dispatchStarted(
+      await startAgentRun(manager, agent.id, "probe rejects", logger, {
+        runOptions: { clientMessageId: "probe-rejects" },
+      }),
+    );
+    expect((await manager.waitForAgentEvent(agent.id)).status).toBe("idle");
+    expect(client.resumeOverrides).toHaveLength(0);
+    expect(manager.getAgent(agent.id)?.session).toBe(originalSession);
+  } finally {
+    manager.prepareForShutdown();
+    await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
+    await manager.flushForShutdown();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a stale plugin session reload proceeds for sessions without a runtime safety probe", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stale-plugin-no-probe-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new TestAgentClient();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+
+    manager.invalidatePluginSessions();
+    await dispatchStarted(
+      await startAgentRun(manager, agent.id, "reload without a probe", logger, {
+        runOptions: { clientMessageId: "no-probe" },
+      }),
+    );
+    expect((await manager.waitForAgentEvent(agent.id)).status).toBe("idle");
+    expect(client.resumeOverrides).toHaveLength(1);
+  } finally {
+    manager.prepareForShutdown();
+    await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
+    await manager.flushForShutdown();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 function dispatchStarted(dispatch: Awaited<ReturnType<typeof startAgentRun>>): Promise<void> {
   if (dispatch.disposition !== "turn_started") {
     throw new Error(`Expected a started turn, got ${dispatch.disposition}`);

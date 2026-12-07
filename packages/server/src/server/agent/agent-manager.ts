@@ -134,6 +134,8 @@ import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 2_000;
 const IMPORTABLE_SESSION_LIST_TIMEOUT_MS = 90_000;
+// Matches the idle-runtime-cleanup probe: a wedged provider must not hold a prompt.
+const PLUGIN_SESSION_RELOAD_PROBE_TIMEOUT_MS = 10_000;
 const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
   supportsStreaming: false,
   supportsSessionPersistence: true,
@@ -1068,23 +1070,45 @@ export class AgentManager {
   }
 
   async reloadStalePluginSession(agentId: string): Promise<void> {
-    if (!this.needsPluginSessionReload(agentId)) return;
+    if (!(await this.needsPluginSessionReload(agentId))) return;
     await this.trackAgentRegistrationOperation(
       this.runLifecycleMutation(agentId, async () => {
-        if (!this.needsPluginSessionReload(agentId)) return;
+        if (!(await this.needsPluginSessionReload(agentId))) return;
         await this.reloadAgentSessionInternal(agentId);
       }),
     );
   }
 
-  private needsPluginSessionReload(agentId: string): boolean {
+  private async needsPluginSessionReload(agentId: string): Promise<boolean> {
     const agent = this.getAgent(agentId);
-    return (
-      agent !== null &&
-      agent.lifecycle !== "closed" &&
-      this.sessionOpenGenerations.get(agentId) !== this.sessionOpenGeneration &&
-      !this.hasInFlightRun(agentId)
-    );
+    if (
+      agent === null ||
+      agent.lifecycle === "closed" ||
+      this.sessionOpenGenerations.get(agentId) === this.sessionOpenGeneration ||
+      this.hasInFlightRun(agentId)
+    ) {
+      return false;
+    }
+    // Reloading would close the provider process, so a runtime holding background
+    // work (live shells, crons, monitors) vetoes exactly like an in-flight run.
+    // The stale mark sticks, so the reload happens on the first prompt after that
+    // work finishes. Per the AgentSession contract, a probe that rejects or times
+    // out also keeps the runtime resident.
+    const canStopRuntime = agent.session.canStopRuntime?.bind(agent.session);
+    if (!canStopRuntime) return true;
+    try {
+      return await withTimeout(
+        canStopRuntime(),
+        PLUGIN_SESSION_RELOAD_PROBE_TIMEOUT_MS,
+        `Runtime safety probe timed out for ${agentId}`,
+      );
+    } catch (error) {
+      this.logger.debug(
+        { err: error, agentId },
+        "Stale plugin session reload deferred by a failed runtime safety probe",
+      );
+      return false;
+    }
   }
 
   getPluginTools(agentId: string): readonly AttachedAgentTool[] {
