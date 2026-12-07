@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 
+import pino from "pino";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   AgentManager,
@@ -16205,8 +16206,19 @@ test("a stale plugin session reload waits for provider background work", async (
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const canStopRuntime = { allowed: false };
   const closedSessions: TestAgentSession[] = [];
+  let probeCount = 0;
+  const debugEntries: unknown[] = [];
+  const debugLogger = pino(
+    { level: "debug" },
+    {
+      write: (line) => {
+        debugEntries.push(JSON.parse(line));
+      },
+    },
+  );
   class BackgroundWorkSession extends TestAgentSession {
     override async canStopRuntime(): Promise<boolean> {
+      probeCount++;
       return canStopRuntime.allowed;
     }
 
@@ -16232,7 +16244,11 @@ test("a stale plugin session reload waits for provider background work", async (
     }
   }
   const client = new BackgroundWorkClient();
-  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger: debugLogger,
+  });
   try {
     const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
       workspaceId: undefined,
@@ -16251,6 +16267,15 @@ test("a stale plugin session reload waits for provider background work", async (
     expect(client.resumeOverrides).toHaveLength(0);
     expect(manager.getAgent(agent.id)?.session).toBe(originalSession);
     expect(closedSessions).toHaveLength(0);
+    // The veto is visible in the daemon log, and the deferred prompt probes the
+    // provider exactly once: the probe runs inside the lifecycle lane only.
+    expect(debugEntries).toContainEqual(
+      expect.objectContaining({
+        agentId: agent.id,
+        msg: "Stale plugin session reload deferred by provider background work",
+      }),
+    );
+    expect(probeCount).toBe(1);
     expect(
       manager
         .getTimeline(agent.id)
@@ -16269,6 +16294,15 @@ test("a stale plugin session reload waits for provider background work", async (
     expect(client.resumeOverrides).toHaveLength(1);
     expect(manager.getAgent(agent.id)?.session).not.toBe(originalSession);
     expect(closedSessions).toEqual([originalSession]);
+    // One vetoed probe plus one reload probe: the reload path never probes twice.
+    expect(probeCount).toBe(2);
+    expect(
+      debugEntries.filter(
+        (entry) =>
+          (entry as { msg?: string }).msg ===
+          "Stale plugin session reload deferred by provider background work",
+      ),
+    ).toHaveLength(1);
   } finally {
     manager.prepareForShutdown();
     await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));

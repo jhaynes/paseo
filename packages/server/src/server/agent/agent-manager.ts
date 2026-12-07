@@ -1070,7 +1070,11 @@ export class AgentManager {
   }
 
   async reloadStalePluginSession(agentId: string): Promise<void> {
-    if (!(await this.needsPluginSessionReload(agentId))) return;
+    // Only the cheap in-memory gate runs outside the lifecycle lane; the provider
+    // probe runs once, inside the lane, where state is rechecked after the wait.
+    // For Codex a probe is an app-server round-trip, so a second probe outside
+    // the lane would double the cost of the prompt that reloads.
+    if (!this.stalePluginReloadCandidate(agentId)) return;
     await this.trackAgentRegistrationOperation(
       this.runLifecycleMutation(agentId, async () => {
         if (!(await this.needsPluginSessionReload(agentId))) return;
@@ -1079,7 +1083,13 @@ export class AgentManager {
     );
   }
 
-  private async needsPluginSessionReload(agentId: string): Promise<boolean> {
+  /**
+   * The live agent whose stale session may reload now, or null when cheap
+   * in-memory state (no agent, closed, not stale, running turn) rules the
+   * reload out. Shared by the fast path outside the lifecycle lane and the
+   * authoritative check inside it, so the two cannot drift apart.
+   */
+  private stalePluginReloadCandidate(agentId: string): ManagedAgentWithSession | null {
     const agent = this.getAgent(agentId);
     if (
       agent === null ||
@@ -1087,8 +1097,14 @@ export class AgentManager {
       this.sessionOpenGenerations.get(agentId) === this.sessionOpenGeneration ||
       this.hasInFlightRun(agentId)
     ) {
-      return false;
+      return null;
     }
+    return agent;
+  }
+
+  private async needsPluginSessionReload(agentId: string): Promise<boolean> {
+    const agent = this.stalePluginReloadCandidate(agentId);
+    if (!agent) return false;
     // Reloading would close the provider process, so a runtime holding background
     // work (live shells, crons, monitors) vetoes exactly like an in-flight run.
     // The stale mark sticks, so the reload happens on the first prompt after that
@@ -1097,11 +1113,18 @@ export class AgentManager {
     const canStopRuntime = agent.session.canStopRuntime?.bind(agent.session);
     if (!canStopRuntime) return true;
     try {
-      return await withTimeout(
+      const allowed = await withTimeout(
         canStopRuntime(),
         PLUGIN_SESSION_RELOAD_PROBE_TIMEOUT_MS,
         `Runtime safety probe timed out for ${agentId}`,
       );
+      if (!allowed) {
+        this.logger.debug(
+          { agentId },
+          "Stale plugin session reload deferred by provider background work",
+        );
+      }
+      return allowed;
     } catch (error) {
       this.logger.debug(
         { err: error, agentId },
