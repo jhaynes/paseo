@@ -434,7 +434,8 @@ for `defineAgentTool` and targeting, and
 [Inject MCP servers](https://paseo.sh/docs/plugins/reference.md#inject-mcp-servers) for server configuration and collisions.
 
 Starting, stopping, or reloading a plugin with a session-open hook marks open agent sessions stale.
-Each reopens before its next idle prompt without interrupting a running turn.
+Each reopens before its next idle prompt; a running turn or provider-reported background work continues
+without interruption, and the reopen happens before the first prompt after that work ends.
 `await paseo.agents.ref(id).reload()` applies changes immediately and interrupts a running turn;
 `refresh()` only reads the current snapshot.
 
